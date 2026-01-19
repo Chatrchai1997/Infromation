@@ -1,0 +1,1024 @@
+{
+  "name": "kpi-attendance-system",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "next": "14.0.0",
+    "react": "^18",
+    "react-dom": "^18",
+    "recharts": "^2.8.0",
+    "@types/node": "^20",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "typescript": "^5"
+  },
+  "devDependencies": {
+    "autoprefixer": "^10.0.1",
+    "eslint": "^8",
+    "eslint-config-next": "14.0.0",
+    "postcss": "^8",
+    "tailwindcss": "^3.3.0"
+  }
+}
+/** @type {import('tailwindcss').Config} */
+module.exports = {
+  content: [
+    './pages/**/*.{js,ts,jsx,tsx,mdx}',
+    './components/**/*.{js,ts,jsx,tsx,mdx}',
+    './app/**/*.{js,ts,jsx,tsx,mdx}',
+  ],
+  theme: {
+    extend: {
+      colors: {
+        primary: '#3B82F6',
+        secondary: '#10B981',
+        warning: '#F59E0B',
+        danger: '#EF4444',
+      }
+    },
+  },
+  plugins: [],
+}
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  // For file system access in API routes
+  experimental: {
+    serverComponentsExternalPackages: ['fs'],
+  },
+}
+
+module.exports = nextConfig
+import type { Metadata } from 'next'
+import { Inter } from 'next/font/google'
+import './globals.css'
+
+const inter = Inter({ subsets: ['latin'] })
+
+export const metadata: Metadata = {
+  title: 'Attendance KPI System',
+  description: 'Executive Dashboard for Attendance Performance',
+}
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode
+}) {
+  return (
+    <html lang="en">
+      <body className={inter.className}>{children}</body>
+    </html>
+  )
+}
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  font-family: 'Inter', sans-serif;
+}
+import { AttendanceRecord, KPIScore, KPIConfig } from '../types';
+
+export const calculateKPIScore = (record: AttendanceRecord, config: KPIConfig): KPIScore => {
+  const baseScore = config.baseScore;
+  let score = baseScore
+    - (record.absence * config.weights.absence)
+    - (record.late * config.weights.late)
+    - (record.sickLeave * config.weights.sickLeave)
+    - (record.businessLeave * config.weights.businessLeave)
+    - (record.vacationLeave * config.weights.vacationLeave)
+    + Math.min(record.overtime * config.weights.overtime, config.limits.overtimeMax);
+
+  score = Math.max(config.limits.minScore, Math.min(score, config.limits.maxScore));
+
+  const level = score >= 95 ? 'Excellent' :
+                score >= 85 ? 'Good' :
+                score >= 70 ? 'Fair' :
+                score >= 50 ? 'Needs Attention' : 'Critical';
+
+  return {
+    ...record,
+    apiScore: score,
+    performanceLevel: level,
+  };
+};
+import { AttendanceRecord, AnalyticsData, FilterType } from '../types';
+
+export const getAggregatedData = (records: AttendanceRecord[], filter: FilterType, year: number = 2026): AnalyticsData => {
+  let filteredRecords = records.filter(r => {
+    const month = parseInt(r.month.split('-')[1]);
+    const date = new Date(year, month - 1, 1);
+    
+    switch (filter) {
+      case 'monthly':
+        return r.month === `${year}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      case 'quarterly':
+        const quarter = Math.floor((month - 1) / 3) + 1;
+        return Math.floor((date.getMonth()) / 3) + 1 === quarter;
+      case 'ytd':
+        return date.getFullYear() === year;
+      default:
+        return true;
+    }
+  });
+
+  const totalEmployees = 9; // Fixed from employee list
+  const avgScore = filteredRecords.reduce((sum, r) => sum + r.apiScore, 0) / (filteredRecords.length || 1);
+  
+  // Breakdown counts (aggregate)
+  const breakdown = {
+    absence: filteredRecords.reduce((sum, r) => sum + r.absence, 0),
+    sickLeave: filteredRecords.reduce((sum, r) => sum + r.sickLeave, 0),
+    businessLeave: filteredRecords.reduce((sum, r) => sum + r.businessLeave, 0),
+    vacationLeave: filteredRecords.reduce((sum, r) => sum + r.vacationLeave, 0),
+    late: filteredRecords.reduce((sum, r) => sum + r.late, 0),
+    overtime: filteredRecords.reduce((sum, r) => sum + r.overtime, 0),
+  };
+
+  // Ranking (group levels)
+  const levels = filteredRecords.reduce((acc, r) => {
+    acc[r.performanceLevel] = (acc[r.performanceLevel] || 0) + 1;
+    return acc;
+  }, {} as Record<string, number>);
+
+  // Trend (simple: compare to previous period - mock for demo)
+  const trend = '+2.5%'; // In real: compare prev month/quarter
+
+  // Heatmap data (mock frequency by day of week)
+  const heatmap: number[] = [2, 1, 3, 0, 4]; // Mon-Fri incidents
+
+  // Insights (rules-based)
+  const insights = {
+    risks: breakdown.absence > 5 ? 'High absence detected - Review team support' : 'Stable',
+    positives: breakdown.overtime > 20 ? 'OT increased 15% - Acknowledge efforts' : 'Monitor engagement',
+    patterns: breakdown.late > 10 ? 'Late pattern on Mondays - Consider flex hours' : 'Good discipline',
+  };
+
+  return {
+    avgScore: Math.round(avgScore * 10) / 10,
+    breakdown,
+    levels,
+    trend,
+    heatmap,
+    insights,
+  };
+};
+import fs from 'fs/promises';
+import path from 'path';
+
+const dataDir = path.join(process.cwd(), 'data');
+
+export const readJSON = async <T>(fileName: string): Promise<T> => {
+  const filePath = path.join(dataDir, fileName);
+  try {
+    const data = await fs.readFile(filePath, 'utf8');
+    return JSON.parse(data) as T;
+  } catch (error) {
+    console.error(`Error reading ${fileName}:`, error);
+    return { employees: [], records: [] } as T; // Default empty
+  }
+};
+
+export const writeJSON = async (fileName: string, data: any): Promise<void> => {
+  const filePath = path.join(dataDir, fileName);
+  await fs.writeFile(filePath, JSON.stringify(data, null, 2));
+};
+// utils/types.ts
+export interface Employee {
+  id: string;
+  name: string;
+  role: string;
+  isAdmin: boolean;
+  department: string;
+  joinDate: string;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  employeeId: string;
+  month: string; // YYYY-MM
+  absence: number;
+  sickLeave: number;
+  businessLeave: number;
+  vacationLeave: number;
+  late: number;
+  overtime: number;
+  apiScore?: number;
+  performanceLevel?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface KPIScore extends AttendanceRecord {
+  apiScore: number;
+  performanceLevel: string;
+}
+
+export interface KPIConfig {
+  baseScore: number;
+  weights: {
+    absence: number;
+    late: number;
+    sickLeave: number;
+    businessLeave: number;
+    vacationLeave: number;
+    overtime: number;
+  };
+  limits: {
+    overtimeMax: number;
+    minScore: number;
+    maxScore: number;
+  };
+  thresholds: {
+    excellent: number;
+    good: number;
+    fair: number;
+    needsAttention: number;
+  };
+}
+
+export type FilterType = 'monthly' | 'quarterly' | 'ytd';
+
+export interface AnalyticsData {
+  avgScore: number;
+  breakdown: {
+    absence: number;
+    sickLeave: number;
+    businessLeave: number;
+    vacationLeave: number;
+    late: number;
+    overtime: number;
+  };
+  levels: Record<string, number>;
+  trend: string;
+  heatmap: number[];
+  insights: {
+    risks: string;
+    positives: string;
+    patterns: string;
+  };
+}
+{
+  "employees": [
+    {
+      "id": "EMP001",
+      "name": "Mr. Chatrchai Phat-udom",
+      "role": "Leader",
+      "isAdmin": true,
+      "department": "Development",
+      "joinDate": "2020-01-01"
+    },
+    {
+      "id": "EMP002",
+      "name": "Mr. Nopparat Prakamkon",
+      "role": "Developer",
+      "isAdmin": false,
+      "department": "Development",
+      "joinDate": "2021-03-15"
+    },
+    {
+      "id": "EMP003",
+      "name": "Mr. Hatsadin Nanthachad",
+      "role": "Developer",
+      "isAdmin": false,
+      "department": "Development",
+      "joinDate": "2022-01-10"
+    },
+    {
+      "id": "EMP004",
+      "name": "Mr. Khathawut Krueachao",
+      "role": "Developer",
+      "isAdmin": false,
+      "department": "Development",
+      "joinDate": "2019-05-20"
+    },
+    {
+      "id": "EMP005",
+      "name": "Mr. Kittisak Deesa",
+      "role": "Developer",
+      "isAdmin": false,
+      "department": "Development",
+      "joinDate": "2023-02-01"
+    },
+    {
+      "id": "EMP006",
+      "name": "Mr. Issarakul Ngernthong",
+      "role": "Developer",
+      "isAdmin": false,
+      "department": "Development",
+      "joinDate": "2020-11-12"
+    },
+    {
+      "id": "EMP007",
+      "name": "Mr. Sathaporn Chomna",
+      "role": "Developer",
+      "isAdmin": false,
+      "department": "Development",
+      "joinDate": "2021-07-08"
+    },
+    {
+      "id": "EMP008",
+      "name": "Mr. Nattakit Boonmak",
+      "role": "Developer",
+      "isAdmin": false,
+      "department": "Development",
+      "joinDate": "2022-09-05"
+    },
+    {
+      "id": "EMP009",
+      "name": "Mr. Natthaphat Srisuk",
+      "role": "Developer",
+      "isAdmin": false,
+      "department": "Development",
+      "joinDate": "2023-04-18"
+    }
+  ]
+}
+{
+  "baseScore": 100,
+  "weights": {
+    "absence": -10,
+    "late": -3,
+    "sickLeave": -1,
+    "businessLeave": -2,
+    "vacationLeave": -0.5,
+    "overtime": 2
+  },
+  "limits": {
+    "overtimeMax": 10,
+    "minScore": 0,
+    "maxScore": 100
+  },
+  "thresholds": {
+    "excellent": 95,
+    "good": 85,
+    "fair": 70,
+    "needsAttention": 50
+  }
+}
+{
+  "records": [
+    {
+      "id": "ATT001",
+      "employeeId": "EMP001",
+      "month": "2026-01",
+      "absence": 0,
+      "sickLeave": 1,
+      "businessLeave": 0,
+      "vacationLeave": 0,
+      "late": 0,
+      "overtime": 5,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT002",
+      "employeeId": "EMP002",
+      "month": "2026-01",
+      "absence": 1,
+      "sickLeave": 0,
+      "businessLeave": 1,
+      "vacationLeave": 0,
+      "late": 2,
+      "overtime": 3,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT003",
+      "employeeId": "EMP003",
+      "month": "2026-01",
+      "absence": 0,
+      "sickLeave": 2,
+      "businessLeave": 0,
+      "vacationLeave": 1,
+      "late": 1,
+      "overtime": 2,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT004",
+      "employeeId": "EMP004",
+      "month": "2026-01",
+      "absence": 0,
+      "sickLeave": 0,
+      "businessLeave": 0,
+      "vacationLeave": 0,
+      "late": 0,
+      "overtime": 8,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT005",
+      "employeeId": "EMP005",
+      "month": "2026-01",
+      "absence": 2,
+      "sickLeave": 1,
+      "businessLeave": 0,
+      "vacationLeave": 0,
+      "late": 3,
+      "overtime": 1,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT006",
+      "employeeId": "EMP006",
+      "month": "2026-01",
+      "absence": 0,
+      "sickLeave": 0,
+      "businessLeave": 2,
+      "vacationLeave": 0,
+      "late": 0,
+      "overtime": 4,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT007",
+      "employeeId": "EMP007",
+      "month": "2026-01",
+      "absence": 1,
+      "sickLeave": 3,
+      "businessLeave": 0,
+      "vacationLeave": 0,
+      "late": 1,
+      "overtime": 0,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT008",
+      "employeeId": "EMP008",
+      "month": "2026-01",
+      "absence": 0,
+      "sickLeave": 1,
+      "businessLeave": 1,
+      "vacationLeave": 2,
+      "late": 0,
+      "overtime": 6,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT009",
+      "employeeId": "EMP009",
+      "month": "2026-01",
+      "absence": 0,
+      "sickLeave": 0,
+      "businessLeave": 0,
+      "vacationLeave": 1,
+      "late": 4,
+      "overtime": 2,
+      "createdAt": "2026-01-31T10:00:00Z",
+      "updatedAt": "2026-01-31T10:00:00Z"
+    },
+    {
+      "id": "ATT010",
+      "employeeId": "EMP001",
+      "month": "2026-02",
+      "absence": 0,
+      "sickLeave": 0,
+      "businessLeave": 0,
+      "vacationLeave": 0,
+      "late": 0,
+      "overtime": 3,
+      "createdAt": "2026-02-28T10:00:00Z",
+      "updatedAt": "2026-02-28T10:00:00Z"
+    }
+    // Add more for Feb/Mar as needed for demo
+  ]
+}
+'use client';
+import { useState } from 'react';
+import { AttendanceRecord } from '../utils/types';
+
+interface AdminFormProps {
+  onSubmit: (data: Omit<AttendanceRecord, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  employees: Array<{ id: string; name: string }>;
+}
+
+export default function AdminForm({ onSubmit, employees }: AdminFormProps) {
+  const [formData, setFormData] = useState({
+    employeeId: '',
+    month: '2026-01',
+    absence: 0,
+    sickLeave: 0,
+    businessLeave: 0,
+    vacationLeave: 0,
+    late: 0,
+    overtime: 0,
+  });
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSubmit(formData);
+    // Reset form
+    setFormData({ ...formData, absence: 0, sickLeave: 0, businessLeave: 0, vacationLeave: 0, late: 0, overtime: 0 });
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4 p-6 bg-white rounded-lg shadow-md">
+      <div>
+        <label className="block text-sm font-medium">Employee</label>
+        <select
+          value={formData.employeeId}
+          onChange={(e) => setFormData({ ...formData, employeeId: e.target.value })}
+          className="mt-1 block w-full p-2 border border-gray-300 rounded-md"
+          required
+        >
+          <option value="">Select Employee</option>
+          {employees.map(emp => (
+            <option key={emp.id} value={emp.id}>{emp.name}</option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label className="block text-sm font-medium">Month</label>
+        <input
+          type="month"
+          value={formData.month}
+          onChange={(e) => setFormData({ ...formData, month: e.target.value })}
+          className="mt-1 block w-full p-2 border border-gray-300 rounded-md"
+          required
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-4">
+        <input
+          type="number"
+          placeholder="Absence"
+          value={formData.absence}
+          onChange={(e) => setFormData({ ...formData, absence: parseInt(e.target.value) || 0 })}
+          className="p-2 border border-gray-300 rounded-md"
+          min="0"
+        />
+        <input
+          type="number"
+          placeholder="Sick Leave"
+          value={formData.sickLeave}
+          onChange={(e) => setFormData({ ...formData, sickLeave: parseInt(e.target.value) || 0 })}
+          className="p-2 border border-gray-300 rounded-md"
+          min="0"
+        />
+        <input
+          type="number"
+          placeholder="Business Leave"
+          value={formData.businessLeave}
+          onChange={(e) => setFormData({ ...formData, businessLeave: parseInt(e.target.value) || 0 })}
+          className="p-2 border border-gray-300 rounded-md"
+          min="0"
+        />
+        <input
+          type="number"
+          placeholder="Vacation Leave"
+          value={formData.vacationLeave}
+          onChange={(e) => setFormData({ ...formData, vacationLeave: parseFloat(e.target.value) || 0 })}
+          className="p-2 border border-gray-300 rounded-md"
+          min="0"
+          step="0.5"
+        />
+        <input
+          type="number"
+          placeholder="Late"
+          value={formData.late}
+          onChange={(e) => setFormData({ ...formData, late: parseInt(e.target.value) || 0 })}
+          className="p-2 border border-gray-300 rounded-md"
+          min="0"
+        />
+        <input
+          type="number"
+          placeholder="Overtime"
+          value={formData.overtime}
+          onChange={(e) => setFormData({ ...formData, overtime: parseInt(e.target.value) || 0 })}
+          className="p-2 border border-gray-300 rounded-md"
+          min="0"
+        />
+      </div>
+      <button type="submit" className="w-full bg-primary text-white p-2 rounded-md hover:bg-blue-600">
+        Add/Update Record
+      </button>
+    </form>
+  );
+}
+'use client';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Heatmap as RechartsHeatmap } from 'recharts';
+import { AnalyticsData } from '../utils/types';
+
+const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#EF4444', '#10B981'];
+
+interface DashboardChartsProps {
+  data: AnalyticsData;
+  filter: string;
+}
+
+export default function DashboardCharts({ data, filter }: DashboardChartsProps) {
+  const breakdownData = [
+    { name: 'Absence', value: data.breakdown.absence, fill: '#EF4444' },
+    { name: 'Sick Leave', value: data.breakdown.sickLeave, fill: '#F59E0B' },
+    { name: 'Business Leave', value: data.breakdown.businessLeave, fill: '#10B981' },
+    { name: 'Vacation Leave', value: data.breakdown.vacationLeave, fill: '#3B82F6' },
+    { name: 'Late', value: data.breakdown.late, fill: '#FF8042' },
+    { name: 'OT', value: data.breakdown.overtime, fill: '#00C49F' },
+  ].filter(item => item.value > 0);
+
+  // Simple heatmap data
+  const heatmapData = data.heatmap.map((val, index) => ({
+    day: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'][index],
+    incidents: val,
+    fill: val > 3 ? '#EF4444' : val > 1 ? '#F59E0B' : '#10B981',
+  }));
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      {/* Bar Chart for Breakdown */}
+      <div className="bg-white p-4 rounded-lg shadow">
+        <h3 className="text-lg font-semibold mb-4">Attendance Breakdown ({filter})</h3>
+        <ResponsiveContainer width="100%" height={300}>
+          <BarChart data={breakdownData}>
+            <XAxis dataKey="name" />
+            <YAxis />
+            <Tooltip />
+            <Bar dataKey="value" fill="#8884d8" />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+
+      {/* Pie Chart Alternative if needed, but Bar for counts */}
+      <div className="bg-white p-4 rounded-lg shadow">
+        <h3 className="text-lg font-semibold mb-4">Performance Levels</h3>
+        <ResponsiveContainer width="100%" height={300}>
+          <PieChart>
+            <Pie
+              data={Object.entries(data.levels).map(([name, value]) => ({ name, value }))}
+              cx="50%"
+              cy="50%"
+              outerRadius={80}
+              fill="#8884d8"
+              dataKey="value"
+              label={({ name }) => name}
+            >
+              {Object.entries(data.levels).map((_, index) => (
+                <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+              ))}
+            </Pie>
+            <Tooltip />
+          </PieChart>
+        </ResponsiveContainer>
+      </div>
+
+      {/* Heatmap (Simple Bar for demo, Recharts doesn't have native heatmap; use custom in prod) */}
+      <div className="md:col-span-2 bg-white p-4 rounded-lg shadow">
+        <h3 className="text-lg font-semibold mb-4">Frequency Heatmap (Incidents by Day)</h3>
+        <ResponsiveContainer width="100%" height={100}>
+          <BarChart data={heatmapData}>
+            <XAxis dataKey="day" />
+            <YAxis />
+            <Tooltip />
+            <Bar dataKey="incidents">
+              {heatmapData.map((entry, index) => (
+                <Cell key={`cell-${index}`} fill={entry.fill} />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+import { AnalyticsData } from '../utils/types';
+
+interface InsightsProps {
+  data: AnalyticsData;
+}
+
+export default function Insights({ data }: InsightsProps) {
+  return (
+    <div className="bg-white p-6 rounded-lg shadow-md">
+      <h3 className="text-xl font-bold mb-4">Management Insights</h3>
+      <div className="space-y-4">
+        <div className="border-l-4 border-red-500 pl-4">
+          <h4 className="font-semibold text-red-600">🔴 Attention Required</h4>
+          <p>{data.insights.risks}</p>
+          <p>Employees in Needs Attention/Critical: {data.levels['Needs Attention'] || 0} + {data.levels['Critical'] || 0}</p>
+        </div>
+        <div className="border-l-4 border-green-500 pl-4">
+          <h4 className="font-semibold text-green-600">🟢 Positive Trends</h4>
+          <p>{data.insights.positives}</p>
+          <p>Trend: {data.trend}</p>
+        </div>
+        <div className="border-l-4 border-blue-500 pl-4">
+          <h4 className="font-semibold text-blue-600">💡 Recommendations</h4>
+          <p>{data.insights.patterns}</p>
+          <ul className="list-disc pl-5 mt-2">
+            <li>Review high-risk groups for support programs</li>
+            <li>Promote vacation usage to prevent burnout</li>
+            <li>Analyze OT patterns for workload balancing</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}
+'use client';
+import { useState, useEffect } from 'react';
+import AdminForm from '../../components/AdminForm';
+import { readJSON, writeJSON } from '../../utils/data';
+import { Employee, AttendanceRecord } from '../../utils/types';
+import { calculateKPIScore } from '../../utils/scoring';
+import { readJSON as readConfig } from '../../utils/data'; // Reuse for config
+
+export default function AdminPage() {
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [config, setConfig] = useState<any>({});
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [loginCreds, setLoginCreds] = useState({ username: '', password: '' });
+
+  useEffect(() => {
+    if (isLoggedIn) {
+      loadData();
+    }
+  }, [isLoggedIn]);
+
+  const loadData = async () => {
+    const empData = await readJSON<{ employees: Employee[] }>('employees.json');
+    const attData = await readJSON<{ records: AttendanceRecord[] }>('attendance.json');
+    const confData = await readJSON<any>('kpi_config.json');
+    setEmployees(empData.employees || []);
+    setRecords(attData.records || []);
+    setConfig(confData);
+
+    // Auto-calculate scores if missing
+    const updatedRecords = attData.records.map(record => {
+      if (!record.apiScore) {
+        const scored = calculateKPIScore(record, confData);
+        updateRecord(scored.id, scored); // Recursive, but for demo
+        return scored;
+      }
+      return record;
+    });
+    setRecords(updatedRecords);
+  };
+
+  const handleLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (loginCreds.username === 'admin' && loginCreds.password === 'admin2026') {
+      setIsLoggedIn(true);
+    } else {
+      alert('Invalid credentials');
+    }
+  };
+
+  const handleSubmit = async (formData: Omit<AttendanceRecord, 'id' | 'createdAt' | 'updatedAt'>) => {
+    const now = new Date().toISOString();
+    const newId = `ATT${Date.now()}`;
+    const record: AttendanceRecord = {
+      ...formData,
+      id: newId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const scored = calculateKPIScore(record, config);
+
+    // Check if exists (by emp + month)
+    const existing = records.find(r => r.employeeId === formData.employeeId && r.month === formData.month);
+    let updatedRecords;
+    if (existing) {
+      updatedRecords = records.map(r => r.id === existing.id ? { ...scored, updatedAt: now } : r);
+    } else {
+      updatedRecords = [...records, scored];
+    }
+
+    await writeJSON('attendance.json', { records: updatedRecords });
+    setRecords(updatedRecords);
+    alert('Record saved!');
+  };
+
+  const updateRecord = async (id: string, updates: Partial<AttendanceRecord>) => {
+    // Implementation for edit - similar to submit
+    const updated = records.map(r => r.id === id ? { ...r, ...updates } : r);
+    await writeJSON('attendance.json', { records: updated });
+    setRecords(updated);
+  };
+
+  if (!isLoggedIn) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-100">
+        <form onSubmit={handleLogin} className="bg-white p-8 rounded-lg shadow-md w-96">
+          <h2 className="text-2xl font-bold mb-4">Admin Login</h2>
+          <input
+            type="text"
+            placeholder="Username"
+            value={loginCreds.username}
+            onChange={(e) => setLoginCreds({ ...loginCreds, username: e.target.value })}
+            className="w-full p-2 mb-4 border rounded-md"
+            required
+          />
+          <input
+            type="password"
+            placeholder="Password"
+            value={loginCreds.password}
+            onChange={(e) => setLoginCreds({ ...loginCreds, password: e.target.value })}
+            className="w-full p-2 mb-4 border rounded-md"
+            required
+          />
+          <button type="submit" className="w-full bg-primary text-white p-2 rounded-md">Login</button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-100 p-8">
+      <h1 className="text-3xl font-bold mb-8">Admin Panel - Data Management</h1>
+      <AdminForm onSubmit={handleSubmit} employees={employees} />
+      
+      <div className="mt-8">
+        <h2 className="text-xl font-semibold mb-4">Current Records</h2>
+        <div className="overflow-x-auto">
+          <table className="min-w-full bg-white border border-gray-300">
+            <thead>
+              <tr>
+                <th className="px-4 py-2 border">Employee</th>
+                <th className="px-4 py-2 border">Month</th>
+                <th className="px-4 py-2 border">Absence</th>
+                <th className="px-4 py-2 border">Late</th>
+                <th className="px-4 py-2 border">OT</th>
+                <th className="px-4 py-2 border">Score</th>
+                <th className="px-4 py-2 border">Level</th>
+              </tr>
+            </thead>
+            <tbody>
+              {records.map(record => (
+                <tr key={record.id}>
+                  <td className="px-4 py-2 border">{employees.find(e => e.id === record.employeeId)?.name}</td>
+                  <td className="px-4 py-2 border">{record.month}</td>
+                  <td className="px-4 py-2 border">{record.absence}</td>
+                  <td className="px-4 py-2 border">{record.late}</td>
+                  <td className="px-4 py-2 border">{record.overtime}</td>
+                  <td className="px-4 py-2 border">{record.apiScore?.toFixed(1)}</td>
+                  <td className="px-4 py-2 border">{record.performanceLevel}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+'use client';
+import { useState, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
+import DashboardCharts from '../../components/DashboardCharts';
+import Insights from '../../components/Insights';
+import { getAggregatedData } from '../../utils/analytics';
+import { readJSON } from '../../utils/data';
+import { AttendanceRecord, AnalyticsData, FilterType } from '../../utils/types';
+
+export default function DashboardPage() {
+  const searchParams = useSearchParams();
+  const [analytics, setAnalytics] = useState<AnalyticsData>({
+    avgScore: 0,
+    breakdown: { absence: 0, sickLeave: 0, businessLeave: 0, vacationLeave: 0, late: 0, overtime: 0 },
+    levels: {},
+    trend: '',
+    heatmap: [],
+    insights: { risks: '', positives: '', patterns: '' },
+  });
+  const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [filter, setFilter] = useState<FilterType>('monthly');
+  const [period, setPeriod] = useState('2026-01'); // For monthly
+
+  useEffect(() => {
+    loadDashboardData();
+  }, [filter, period]);
+
+  const loadDashboardData = async () => {
+    const attData = await readJSON<{ records: AttendanceRecord[] }>('attendance.json');
+    setRecords(attData.records || []);
+
+    // Filter params from URL or state
+    const urlFilter = searchParams.get('filter') as FilterType || filter;
+    const urlPeriod = searchParams.get('period') || period;
+    setFilter(urlFilter);
+    setPeriod(urlPeriod);
+
+    const agg = getAggregatedData(attData.records || [], urlFilter, 2026);
+    setAnalytics(agg);
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-100 p-8">
+      <header className="mb-8">
+        <h1 className="text-4xl font-bold text-gray-800">Attendance Performance Dashboard</h1>
+        <p className="text-gray-600 mt-2">Strategic Insights for Executives - Period: {period} ({filter.toUpperCase()})</p>
+      </header>
+
+      {/* Section 1: KPI Overview */}
+      <section className="mb-8">
+        <div className="bg-white p-6 rounded-lg shadow-md">
+          <h2 className="text-2xl font-semibold mb-4">KPI Overview</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="text-center">
+              <div className="text-3xl font-bold text-primary">{analytics.avgScore}</div>
+              <div className="text-sm text-gray-500">Team Average Score</div>
+            </div>
+            <div className="text-center">
+              <div className="text-3xl font-bold text-secondary">{analytics.trend}</div>
+              <div className="text-sm text-gray-500">Trend vs Previous</div>
+            </div>
+            <div className="text-center">
+              <div className="text-lg">
+                🟢 Excellent: {analytics.levels.Excellent || 0}<br />
+                🟡 Good: {analytics.levels.Good || 0}<br />
+                🟠 Fair: {analytics.levels.Fair || 0}<br />
+                🔴 Needs Attention: {analytics.levels['Needs Attention'] || 0}
+              </div>
+              <div className="text-sm text-gray-500">Ranking by Performance Level</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 2: Attendance Breakdown */}
+      <section className="mb-8">
+        <h2 className="text-2xl font-semibold mb-4">Attendance Breakdown</h2>
+        <DashboardCharts data={analytics} filter={filter} />
+      </section>
+
+      {/* Section 3: Management Insight */}
+      <section>
+        <Insights data={analytics} />
+      </section>
+
+      {/* Filters */}
+      <div className="mt-8 p-4 bg-white rounded-lg shadow">
+        <h3 className="font-semibold mb-2">Filters</h3>
+        <select
+          value={filter}
+          onChange={(e) => {
+            const newFilter = e.target.value as FilterType;
+            setFilter(newFilter);
+            // Update URL in prod: router.push(`?filter=${newFilter}`)
+            loadDashboardData();
+          }}
+          className="mr-4 p-2 border rounded-md"
+        >
+          <option value="monthly">Monthly</option>
+          <option value="quarterly">Quarterly</option>
+          <option value="ytd">Year-to-Date</option>
+        </select>
+        {filter === 'monthly' && (
+          <input
+            type="month"
+            value={period}
+            onChange={(e) => {
+              setPeriod(e.target.value);
+              loadDashboardData();
+            }}
+            className="p-2 border rounded-md"
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+import { NextRequest, NextResponse } from 'next/server';
+
+export async function POST(request: NextRequest) {
+  // Hardcoded for demo - Use JWT or sessions in prod
+  const { username, password } = await request.json();
+  if (username === 'admin' && password === 'admin2026') {
+    return NextResponse.json({ success: true });
+  }
+  return NextResponse.json({ success: false }, { status: 401 });
+}
+import { NextRequest, NextResponse } from 'next/server';
+import { getAggregatedData } from '../../../utils/analytics';
+import { readJSON } from '../../../utils/data';
+import { AttendanceRecord, FilterType } from '../../../utils/types';
+
+export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const filter = searchParams.get('filter') as FilterType || 'monthly';
+  const year = parseInt(searchParams.get('year') || '2026');
+
+  const attData = await readJSON<{ records: AttendanceRecord[] }>('attendance.json');
+  const analytics = getAggregatedData(attData.records || [], filter, year);
+
+  return NextResponse.json(analytics);
+}
+import { redirect } from 'next/navigation';
+
+export default function Home() {
+  redirect('/dashboard');
+}
